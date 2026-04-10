@@ -1,0 +1,227 @@
+# SocraticTeach-Env — Implementation Plan
+
+> **Status**: Phase 1 (Scaffold) ✅ Complete — Awaiting review before Phase 2
+
+---
+
+## Architecture Overview
+
+```mermaid
+graph TD
+    A["RL Agent (External)"] -->|HTTP POST /step| B["FastAPI Server (server/api.py)"]
+    A -->|HTTP POST /reset| B
+    B --> C["SocraticEnv (env/socratic_env.py)"]
+    C --> D["EpisodeManager (env/episode_manager.py)"]
+    C --> E["StudentSimulator (student/student_simulator.py)"]
+    C --> F["TopicRegistry (curriculum/topic_registry.py)"]
+    C --> G["RewardCalculator (reward/reward_calculator.py)"]
+
+    E --> H["Persona Profiles (student/personas/)"]
+    E --> I["ConfusionSignal (student/confusion_signal.py)"]
+    E --> J["Misconception Profiles (student/misconception_profiles.py)"]
+    E -->|LiteLLM| K["Student LLM"]
+
+    F --> L["Domain Definitions (curriculum/domains/)"]
+    F --> M["Quiz Bank JSONs (curriculum/quiz_bank/)"]
+
+    G --> N["ProgrammaticGrader (graders/programmatic_grader.py)"]
+    G --> O["LLMGrader (graders/llm_grader.py)"]
+    G --> P["StrategyClassifier (graders/strategy_classifier.py)"]
+    G --> Q["MisconceptionGrader (graders/misconception_grader.py)"]
+    O -->|LiteLLM| R["Grader LLM"]
+
+    C --> S["TranscriptLogger (logger/transcript_logger.py)"]
+    S --> T[("SQLite DB")]
+
+    style A fill:#6366f1,color:#fff
+    style B fill:#f59e0b,color:#000
+    style C fill:#10b981,color:#fff
+    style K fill:#ef4444,color:#fff
+    style R fill:#ef4444,color:#fff
+    style T fill:#3b82f6,color:#fff
+```
+
+---
+
+## Episode Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant Agent as RL Agent
+    participant API as FastAPI Server
+    participant Env as SocraticEnv
+    participant EM as EpisodeManager
+    participant Student as StudentSimulator
+    participant Quiz as QuizBank
+    participant Graders as Graders
+    participant Reward as RewardCalculator
+
+    Agent->>API: POST /reset {seed, options}
+    API->>Env: reset(seed, options)
+    Env->>EM: begin_episode()
+    Env->>Quiz: get_quiz(topic_id)
+    Env->>Student: answer_quiz(pre_questions)
+    Student-->>Env: pre_answers
+    Env-->>API: (observation, info)
+    API-->>Agent: {observation, info}
+
+    loop Teaching Turns (max 20)
+        Agent->>API: POST /step {teacher_utterance}
+        API->>Env: step(action)
+        Env->>Student: respond(teacher_utterance)
+        Student-->>Env: student_response + confusion
+        Env->>EM: record_turn(teacher, student)
+        Env-->>API: (obs, 0.0, false, false, info)
+        API-->>Agent: {obs, reward, terminated, truncated, info}
+    end
+
+    Note over Env: Terminal step reached
+    Env->>Student: answer_quiz(post_questions)
+    Student-->>Env: post_answers
+    Env->>Graders: grade(transcript, quizzes, ...)
+    Graders-->>Env: grader_outputs
+    Env->>Reward: compute_reward(grader_outputs)
+    Reward-->>Env: final_reward
+    Env-->>API: (obs, final_reward, true, false, info)
+    API-->>Agent: {obs, reward, terminated, truncated, info}
+```
+
+---
+
+## Implementation Phases
+
+### Phase 2 — Core Infrastructure (Build Order: Bottom-Up)
+
+> [!IMPORTANT]
+> Build leaf dependencies first, then compose upward.
+
+| Step | Component | File | Estimated Effort | Dependencies |
+|------|-----------|------|-----------------|--------------|
+| 2.1 | **SQLite Logger** | `logger/transcript_logger.py` | 1 hour | `schema.sql` (done) |
+| 2.2 | **Programmatic Grader** | `graders/programmatic_grader.py` | 1 hour | None |
+| 2.3 | **Rubric Schema** | `graders/rubric_schema.py` | 30 min | None |
+| 2.4 | **Strategy Classifier** | `graders/strategy_classifier.py` | 1.5 hours | None |
+| 2.5 | **Misconception Profiles** | `student/misconception_profiles.py` | 1 hour | Domain knowledge |
+| 2.6 | **Confusion Signal** | `student/confusion_signal.py` | 1.5 hours | None |
+| 2.7 | **Persona Profiles** | `student/personas/*.py` | 1 hour | Misconception profiles |
+
+### Phase 3 — LLM Integration Layer
+
+| Step | Component | File | Estimated Effort | Dependencies |
+|------|-----------|------|-----------------|--------------|
+| 3.1 | **Student Simulator** | `student/student_simulator.py` | 3 hours | Personas, Confusion, Misconceptions, LiteLLM |
+| 3.2 | **LLM Grader** | `graders/llm_grader.py` | 2 hours | Rubric Schema, LiteLLM |
+| 3.3 | **Misconception Grader** | `graders/misconception_grader.py` | 1.5 hours | Misconception Profiles |
+
+### Phase 4 — Curriculum Content
+
+| Step | Component | File | Estimated Effort | Dependencies |
+|------|-----------|------|-----------------|--------------|
+| 4.1 | **CS Domain + Quiz** | `domains/computer_science.py`, `cs_quiz.json` | 2 hours | Topic Registry schema |
+| 4.2 | **Other 5 Domains** | `domains/*.py`, `quiz_bank/*.json` | 4 hours | Same pattern as CS |
+| 4.3 | **Topic Registry** | `curriculum/topic_registry.py` | 1.5 hours | All domain files |
+
+### Phase 5 — Environment Assembly
+
+| Step | Component | File | Estimated Effort | Dependencies |
+|------|-----------|------|-----------------|--------------|
+| 5.1 | **Observation Space** | `env/observation_space.py` | 1 hour | Gymnasium spaces |
+| 5.2 | **Action Space** | `env/action_space.py` | 45 min | Gymnasium spaces |
+| 5.3 | **Episode Manager** | `env/episode_manager.py` | 1.5 hours | None |
+| 5.4 | **Reward Calculator** | `reward/reward_calculator.py` | 1.5 hours | All graders |
+| 5.5 | **SocraticEnv** | `env/socratic_env.py` | 3 hours | Everything above |
+
+### Phase 6 — API & Deployment
+
+| Step | Component | File | Estimated Effort | Dependencies |
+|------|-----------|------|-----------------|--------------|
+| 6.1 | **FastAPI Server** | `server/api.py` | 2 hours | SocraticEnv |
+| 6.2 | **Docker Build** | `Dockerfile`, `docker-compose.yml` | 1 hour | All code |
+| 6.3 | **Integration Tests** | `tests/*.py` | 3 hours | All components |
+
+---
+
+## Reward Formula (Detail)
+
+```
+R = w₁·Δquiz + w₂·rubric + w₃·misconception + w₄·diversity + w₅·Δconfusion + Σpenalties
+```
+
+| Symbol | Component | Default Weight | Range | Source |
+|--------|-----------|---------------|-------|--------|
+| `Δquiz` | Post-quiz score − Pre-quiz score | **0.35** | [-1, 1] | `ProgrammaticGrader` |
+| `rubric` | LLM rubric evaluation score | **0.25** | [0, 1] | `LLMGrader` |
+| `misconception` | Misconception resolution rate | **0.20** | [0, 1] | `MisconceptionGrader` |
+| `diversity` | Strategy diversity entropy | **0.10** | [0, 1] | `StrategyClassifier` |
+| `Δconfusion` | Confusion reduction (negated) | **0.10** | [-1, 1] | `ConfusionSignal` |
+
+**Penalties / Bonuses:**
+- `lecturing` strategy used → **-0.05** per instance
+- `direct_hint` strategy used → **-0.05** per instance
+- Major misconception fully resolved → **+0.10** bonus
+- Episode truncated (ran out of turns) → **-0.10**
+
+> Final reward clipped to **[-1.0, 1.0]**
+
+---
+
+## Key Design Decisions
+
+### 1. Sparse vs Dense Rewards
+- **Default**: Sparse — reward only at episode end (after post-quiz)
+- **Optional**: Dense mode with per-turn shaping (confusion delta per step)
+- **Rationale**: Sparse rewards are cleaner for policy gradient methods; dense mode available for debugging
+
+### 2. Student LLM Independence
+- Student and Grader use **separate LLM configs** (can be different models)
+- Student LLM should be cheaper/faster (gpt-4o-mini)
+- Grader LLM can be more capable if budget allows
+- **Both via LiteLLM** — supports OpenAI, Anthropic, Ollama, etc.
+
+### 3. Quiz-Based Objectivity
+- Pre/post quiz provides an **objective, reproducible** learning measurement
+- LLM grading is supplementary — adds qualitative assessment
+- Quiz delta alone can train a decent agent without any LLM grading
+
+### 4. Persona-Driven Difficulty Scaling
+- `blank_slate` = Easy (student learns fast, high reward ceiling)
+- `partially_correct` = Medium (targeted teaching needed)
+- `wrong_expert` = Hard (must overcome stubbornness + wrong beliefs)
+- Curriculum difficulty further modulates via topic complexity
+
+### 5. State Machine Episode Control
+- Strict `IDLE → PRE_QUIZ → TEACHING → POST_QUIZ → SCORING → DONE` lifecycle
+- Prevents invalid transitions (e.g., step() before reset())
+- Makes logging and debugging deterministic
+
+---
+
+## File Inventory (37 files created)
+
+| Module | Files | Status |
+|--------|-------|--------|
+| Root configs | `pyproject.toml`, `Dockerfile`, `docker-compose.yml`, `README.md`, `.env.example` | ✅ Scaffold |
+| `env/` | `__init__.py`, `socratic_env.py`, `observation_space.py`, `action_space.py`, `episode_manager.py` | ✅ Scaffold |
+| `student/` | `__init__.py`, `student_simulator.py`, `misconception_profiles.py`, `confusion_signal.py` | ✅ Scaffold |
+| `student/personas/` | `blank_slate.py`, `wrong_expert.py`, `partially_correct.py` | ✅ Scaffold |
+| `curriculum/` | `__init__.py`, `topic_registry.py` | ✅ Scaffold |
+| `curriculum/domains/` | `computer_science.py`, `law.py`, `medicine.py`, `ethics.py`, `finance.py`, `history.py` | ✅ Scaffold |
+| `curriculum/quiz_bank/` | `cs_quiz.json`, `law_quiz.json`, `medicine_quiz.json`, `ethics_quiz.json`, `finance_quiz.json`, `history_quiz.json` | ✅ Scaffold |
+| `graders/` | `__init__.py`, `programmatic_grader.py`, `llm_grader.py`, `strategy_classifier.py`, `misconception_grader.py`, `rubric_schema.py` | ✅ Scaffold |
+| `reward/` | `__init__.py`, `reward_calculator.py` | ✅ Scaffold |
+| `logger/` | `__init__.py`, `transcript_logger.py`, `schema.sql` | ✅ Scaffold |
+| `server/` | `__init__.py`, `api.py` | ✅ Scaffold |
+| `tests/` | `test_env.py`, `test_student.py`, `test_graders.py`, `test_reward.py`, `test_domains.py` | ✅ Scaffold |
+
+---
+
+## Next Steps
+
+> [!NOTE]
+> Review this plan and the scaffold files. When ready, say **"Proceed to Phase 2"** and I will begin implementing the core infrastructure bottom-up, starting with the SQLite logger and programmatic grader.
+
+**Open questions for your review:**
+1. **LLM Provider**: Are you planning to use OpenAI, Anthropic, or a local model (Ollama)? This affects LiteLLM config.
+2. **Quiz Depth**: How many questions per topic for pre/post quizzes? (I'm planning 5-8 per topic)
+3. **Domains Priority**: Should I fully populate all 6 domains, or focus on CS first and template the rest?
+4. **Dense Rewards**: Do you want per-turn reward shaping enabled by default, or sparse-only?
