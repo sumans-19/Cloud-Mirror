@@ -64,7 +64,14 @@ function XTermSession({ isActive, lines, cwd = '~/cloud', onCommand }) {
       const printable = !domEvent.altKey && !domEvent.ctrlKey && !domEvent.metaKey && domEvent.key.length === 1;
       if (domEvent.keyCode === 13) {
         term.write('\r\n');
-        if (currentLine.trim()) onCommand(currentLine);
+        if (currentLine.trim()) {
+          const res = onCommand(currentLine);
+          if (res instanceof Promise) {
+            res.then(silent => { if (silent) term.write(`\x1b[32mmirror:${cwdRef.current}$ \x1b[0m`); });
+          } else if (res) {
+            term.write(`\x1b[32mmirror:${cwdRef.current}$ \x1b[0m`);
+          }
+        }
         else term.write(`\x1b[32mmirror:${cwdRef.current}$ \x1b[0m`);
         currentLine = '';
       } else if (domEvent.keyCode === 8) {
@@ -106,10 +113,11 @@ function XTermSession({ isActive, lines, cwd = '~/cloud', onCommand }) {
 
   return (
     <div
-      ref={terminalRef}
-      className="flex-1 min-h-0"
+      className="flex-1 min-h-0 pl-3 pt-2 pb-3"
       style={{ background: '#1e1e1e', display: isActive ? 'block' : 'none', width: '100%', height: '100%' }}
-    />
+    >
+      <div ref={terminalRef} style={{ width: '100%', height: '100%', overflow: 'hidden' }} />
+    </div>
   );
 }
 
@@ -195,46 +203,39 @@ export default function CloudTerminal({ terminalsData = [], activeTerminalId, on
   );
 }
 
-/**
- * Helper to turn Lambda response JSON into ANSI terminal lines.
- */
 export function formatTerminalOutput(result) {
-  const timestamp = new Date().toLocaleTimeString();
-
   if (!result.success) {
     return [
-      `\x1b[31m[ERROR] (${timestamp})\x1b[0m Cloud-Mirror Execution Failed`,
-      `\x1b[90m┌──────────────────────────────────────────────────┐\x1b[0m`,
-      `\x1b[90m│\x1b[0m Cause: ${result.error || 'Unknown infrastructure error'}`,
-      `\x1b[90m│\x1b[0m Status: 500 External Server Error`,
-      `\x1b[90m└──────────────────────────────────────────────────┘\x1b[0m`,
+      `\x1b[31m[ERROR]\x1b[0m Execution Failed`,
+      `Cause: ${result.error || 'Unknown error'}`
     ];
   }
 
-  const output = [];
   const body = result.data?.body || {};
+  const status = body.status || 'Executed [ECO]';
+  const rawOutput = (body.result || body.output || '').trim();
   const specs = body.cloud_specs || {};
+  const mem = specs.memory_limit || '128MB';
 
-  output.push(`\x1b[32m[SUCCESS] (${timestamp})\x1b[0m Cloud-Mirror Execution Report`);
-  output.push(`\x1b[90m┌──────────────────────────────────────────────────┐\x1b[0m`);
-  output.push(`\x1b[90m│\x1b[0m Engine:   Mirror-Engine-Core (Node.js 20.x)`);
-  output.push(`\x1b[90m│\x1b[0m Compute:  Firecracker MicroVM (${specs.compute_engine || 'Standard'})`);
-  output.push(`\x1b[90m│\x1b[0m Memory:   ${specs.memory_used || '—'} / ${specs.total_ram || '—'} allocated`);
-  output.push(`\x1b[90m│\x1b[0m Latency:  ${result.latency || result.clientLatency}ms (RTT)`);
-  output.push(`\x1b[90m└──────────────────────────────────────────────────┘\x1b[0m`);
-  output.push('');
-  output.push(`\x1b[1;37mStandard Output:\x1b[0m`);
-
-  const rawOutput = body.result || body.output;
+  const output = [];
+  output.push(``); // Blank line for spacing
+  output.push(`\x1b[36mSTATUS: ${status}\x1b[0m`);
+  
   if (rawOutput) {
-    rawOutput.split('\n').forEach(line => {
-      if (line.trim()) output.push(`  \x1b[90m>\x1b[0m ${line}`);
-    });
+     const lines = rawOutput.split('\n');
+     if (lines.length > 0) {
+        output.push(`\x1b[32mOUTPUT: ${lines[0]}\x1b[0m`);
+        for (let i = 1; i < lines.length; i++) {
+            output.push(`\x1b[32m${lines[i]}\x1b[0m`);
+        }
+     } else {
+        output.push(`\x1b[32mOUTPUT: \x1b[0m`);
+     }
   } else {
-    output.push(`  \x1b[90m(no output generated)\x1b[0m`);
+    output.push(`\x1b[32mOUTPUT: \x1b[0m`);
   }
-
-  output.push('');
-  output.push(`\x1b[32m✓ Session finalized.\x1b[0m`);
+  
+  output.push(`\x1b[33mMEMORY: ${mem}\x1b[0m`);
+  output.push(`----------------------------`);
   return output;
 }

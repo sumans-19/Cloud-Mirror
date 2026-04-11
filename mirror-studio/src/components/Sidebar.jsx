@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import {
   VscChevronDown, VscChevronRight, VscNewFile, VscNewFolder, VscRefresh, VscCollapseAll,
-  VscFolderOpened, VscFolder, VscSymbolFile, VscJson, VscMarkdown, VscEllipsis
+  VscFolderOpened, VscFolder, VscSymbolFile, VscJson, VscMarkdown, VscEllipsis, VscTrash
 } from 'react-icons/vsc';
 
 /**
  * Sidebar — VS Code Explorer Panel.
  */
 export default function Sidebar({
-  files, activeFile, onFileSelect, onNewFile, onNewFolder, onRefresh
+  files, activeFile, onFileSelect, onNewFile, onNewFolder, onRefresh, onDeleteFile
 }) {
   const [isExplorerOpen, setIsExplorerOpen] = useState(true);
   const [isFilesOpen, setIsFilesOpen] = useState(true);
@@ -40,7 +40,28 @@ export default function Sidebar({
       {/* Explorer Header */}
       <div className="h-[35px] flex items-center justify-between px-4 shrink-0">
         <span className="text-[11px] font-normal text-[#bbbbbb] uppercase tracking-wider">Explorer</span>
-        <VscEllipsis className="text-[#cccccc] cursor-pointer hover:bg-white/10 rounded" />
+        <div className="flex items-center gap-1">
+           <VscNewFile
+             className="text-[13px] text-[#cccccc] cursor-pointer hover:text-white hover:bg-white/10 p-0.5 rounded transition-colors"
+             onClick={(e) => { e.stopPropagation(); setCreatingType('file'); setIsFilesOpen(true); }}
+             title="New File"
+           />
+           <VscNewFolder
+             className="text-[13px] text-[#cccccc] cursor-pointer hover:text-white hover:bg-white/10 p-0.5 rounded transition-colors"
+             onClick={(e) => { e.stopPropagation(); setCreatingType('folder'); setIsFilesOpen(true); }}
+             title="New Folder"
+           />
+           <VscRefresh
+             className="text-[13px] text-[#cccccc] cursor-pointer hover:text-white hover:bg-white/10 p-0.5 rounded transition-colors"
+             onClick={(e) => { e.stopPropagation(); onRefresh(); }}
+             title="Refresh Explorer"
+           />
+           <VscCollapseAll
+             className="text-[13px] text-[#cccccc] cursor-pointer hover:text-white hover:bg-white/10 p-0.5 rounded transition-colors"
+             onClick={(e) => { e.stopPropagation(); setIsFilesOpen(false); }}
+             title="Collapse Folders"
+           />
+        </div>
       </div>
 
       {/* Cloud-Mirror Section Header */}
@@ -50,29 +71,6 @@ export default function Sidebar({
       >
         {isFilesOpen ? <VscChevronDown className="mr-1" /> : <VscChevronRight className="mr-1" />}
         <span className="text-xs font-bold text-[#bbbbbb] uppercase">Cloud-Mirror</span>
-
-        <div className="flex items-center ml-auto gap-1 pr-1 group">
-           <VscNewFile
-             className="text-xs text-[#cccccc] opacity-0 group-hover:opacity-100 hover:bg-white/10 p-0.5 rounded"
-             onClick={(e) => { e.stopPropagation(); setCreatingType('file'); setIsFilesOpen(true); }}
-             title="New File"
-           />
-           <VscNewFolder
-             className="text-xs text-[#cccccc] opacity-0 group-hover:opacity-100 hover:bg-white/10 p-0.5 rounded"
-             onClick={(e) => { e.stopPropagation(); setCreatingType('folder'); setIsFilesOpen(true); }}
-             title="New Folder"
-           />
-           <VscRefresh
-             className="text-xs text-[#cccccc] opacity-0 group-hover:opacity-100 hover:bg-white/10 p-0.5 rounded"
-             onClick={(e) => { e.stopPropagation(); onRefresh(); }}
-             title="Refresh"
-           />
-           <VscCollapseAll
-             className="text-xs text-[#cccccc] opacity-0 group-hover:opacity-100 hover:bg-white/10 p-0.5 rounded"
-             onClick={(e) => { e.stopPropagation(); setIsFilesOpen(false); }}
-             title="Collapse All"
-           />
-        </div>
       </div>
 
       {/* File Tree */}
@@ -102,15 +100,20 @@ export default function Sidebar({
             return (
               <div
                 key={file}
-                className={`flex items-center h-[22px] px-5 cursor-pointer text-[13px] transition-colors
+                className={`group flex items-center h-[22px] px-5 cursor-pointer text-[13px] transition-colors
                   ${isActive ? 'bg-[#37373d] text-white' : 'text-[#cccccc] hover:bg-[#2a2d2e]'}`}
                 onClick={() => !isFolder && onFileSelect?.(file)}
               >
                 <Icon className="mr-1.5 shrink-0" style={{ color }} />
                 <span className="truncate flex-1">{file}</span>
-                {isModified && (
-                  <span className="w-[7px] h-[7px] bg-[#cc9b40] rounded-full ml-1 shrink-0" />
-                )}
+                {isModified ? (
+                  <span className="w-[7px] h-[7px] bg-[#cc9b40] rounded-full ml-1 shrink-0 group-hover:hidden" />
+                ) : null}
+                <VscTrash
+                  className="hidden group-hover:block ml-auto shrink-0 text-[#a3a3a3] hover:text-white transition-colors"
+                  onClick={(e) => { e.stopPropagation(); onDeleteFile?.(file); }}
+                  title="Delete"
+                />
               </div>
             );
           })}

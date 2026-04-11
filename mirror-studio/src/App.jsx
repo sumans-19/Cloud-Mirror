@@ -105,16 +105,53 @@ export default function App() {
     }
   }, [addToast, loadVersions, appendToTerminal]);
 
-  const [debouncedSync] = useDebounce(syncToCloud, 2000);
+  const autoSyncAndRun = useCallback(async (content, filename) => {
+    if (filename !== 'app.js') {
+       // Regular silent sync for non-app files
+       setIsSyncing(true);
+       await api.sync(filename, content);
+       setIsSyncing(false);
+       setFilesDict(prev => ({ ...prev, [filename]: { ...prev[filename], isModified: false } }));
+       loadVersions();
+       return;
+    }
+    
+    // For app.js, auto-run just like mirror-sync.ps1!
+    appendToTerminal(`\n\x1b[33m[Change Detected]\x1b[0m Analyzing Requirements...\n`);
+    
+    setIsSyncing(true); // Re-using sync state for the spinner
+    try {
+      const result = await api.run(content, burstActive);
+      setIsSyncing(false);
+      
+      if (result.success) {
+        appendToTerminal(formatTerminalOutput(result));
+        if (activeFile === 'response.json') setCode(JSON.stringify(result, null, 2));
+        setFilesDict(prev => ({ ...prev, [filename]: { ...prev[filename], isModified: false } }));
+        loadVersions();
+      } else {
+        appendToTerminal(formatTerminalOutput(result));
+      }
+    } catch (err) {
+      setIsSyncing(false);
+      appendToTerminal(`\x1b[31m[ERROR]\x1b[0m Auto-sync failed: ${err.message}`);
+    }
+  }, [burstActive, appendToTerminal, loadVersions, activeFile]);
+
+  const [debouncedAutoSyncAndRun] = useDebounce(autoSyncAndRun, 1500);
 
   const handleCodeChange = useCallback((newCode) => {
     setCode(newCode);
     setFilesDict(prev => ({ ...prev, [activeFile]: { ...prev[activeFile], content: newCode, isModified: true } }));
-    debouncedSync(newCode, activeFile);
-  }, [activeFile, debouncedSync]);
+    debouncedAutoSyncAndRun(newCode, activeFile);
+  }, [activeFile, debouncedAutoSyncAndRun]);
 
   const handleRun = useCallback(async () => {
-    if (isRunning) return; // Prevent double-triggering while already running
+    console.log('[DEBUG] handleRun triggered');
+    if (isRunning) {
+      console.log('[DEBUG] Execution already in progress, skipping.');
+      return; 
+    }
     
     // Ensure we have the absolute latest code from state or editor
     const codeToRun = filesDict[activeFile]?.content || code;
@@ -146,21 +183,34 @@ export default function App() {
   const handleUndo = useCallback(async () => {
     if (isSyncing || isRunning) return;
     appendToTerminal(`\x1b[32mmirror:~/cloud$ \x1b[0m./mirror-undo.ps1`);
+    appendToTerminal(`Searching Cloud Timeline...`);
     const cv = versionsRef.current, ci = versionIndexRef.current;
+    
     if (cv.length > 1 && ci < cv.length - 1) {
       const next = ci + 1;
       const res = await api.restore(cv[next].versionId);
+      
       if (res.success) {
         setVersionIndex(next);
         setCode(res.content);
         setFilesDict(prev => ({ ...prev, 'app.js': { content: res.content, isModified: false } }));
-        appendToTerminal(`\x1b[33m[UNDO]\x1b[0m Rolled back to v${cv.length - next}`);
+        
+        // Print the JSON exactly like PS1 script
+        const versionDate = cv[next].lastModified || res.metadata?.LastModified || new Date().toISOString();
+        appendToTerminal(`Restoring version from: ${versionDate}`);
+        
+        const metadataJson = JSON.stringify(res.metadata || {}, null, 4);
+        metadataJson.split('\n').forEach(line => appendToTerminal(line));
+        
+        appendToTerminal(`\n\x1b[32mSUCCESS: Time-Travel Complete. app.js reverted.\x1b[0m\n`);
+      } else {
+        appendToTerminal(`\x1b[31m[ERROR]\x1b[0m Failed to restore: ${res.error}`);
       }
     } else {
       appendToTerminal('\x1b[31m[ERROR]\x1b[0m No previous versions found in cloud history.');
       addToast('No versions to undo', 'warning');
     }
-  }, [appendToTerminal, addToast]);
+  }, [appendToTerminal, addToast, isSyncing, isRunning]);
 
   const handleFileSelect = (name) => {
     setActiveFile(name);
@@ -195,6 +245,14 @@ export default function App() {
           onNewFile={(name) => { setFilesDict(p => ({ ...p, [name]: { content: '', isModified: false } })); handleFileSelect(name); }}
           onNewFolder={(name) => setFilesDict(p => ({ ...p, [name]: { isFolder: true } }))}
           onRefresh={loadVersions}
+          onDeleteFile={(name) => {
+            const next = { ...filesDict };
+            delete next[name];
+            setFilesDict(next);
+            if (openFiles.includes(name)) {
+               handleCloseTab({ stopPropagation: () => {} }, name);
+            }
+          }}
         />
 
         {/* Main Content Area */}
@@ -271,7 +329,6 @@ export default function App() {
               onCommand={async (cmd) => {
                 const trimmed = cmd.trim();
                 const lowered = trimmed.toLowerCase();
-                appendToTerminal(`\x1b[32mmirror:~/cloud$ \x1b[0m${cmd}`);
 
                 if (lowered === 'run' || lowered === 'node app.js' || lowered === 'npm start' || lowered.includes('mirror-run')) {
                   handleRun();
@@ -282,13 +339,19 @@ export default function App() {
                 } else if (lowered === 'clear' || lowered === 'cls') {
                   setTerminalsData(p => p.map(t => t.id === activeTerminalId ? { ...t, lines: [] } : t));
                 } else if (lowered === 'ls' || lowered === 'dir') {
-                  const files = Object.keys(filesDictRef.current).join('  ');
-                  appendToTerminal(files);
-                } else if (lowered.startsWith('cd ')) {
-                  const target = trimmed.split(' ')[1];
-                  if (target === '..' || target === '.') appendToTerminal('');
-                  else if (Object.keys(filesDictRef.current).some(f => f.startsWith(target))) appendToTerminal('');
-                  else appendToTerminal(`bash: cd: ${target}: No such file or directory`);
+                  const files = Object.keys(filesDictRef.current);
+                  if (files.length > 0) appendToTerminal(files.map(f => `\x1b[36m${f}\x1b[0m`).join('  '));
+                } else if (lowered === 'pwd') {
+                  appendToTerminal('/home/mirror/cloud');
+                } else if (lowered.startsWith('cd')) {
+                  const target = trimmed.startsWith('cd ') ? trimmed.substring(3).trim() : trimmed.substring(2).trim();
+                  if (!target || target === '..' || target === '.' || target === '~' || target === '/') {
+                    return true; // Silent success, trigger immediate reprompt
+                  } else if (Object.keys(filesDictRef.current).some(f => f.startsWith(target))) {
+                    appendToTerminal(`bash: cd: ${target}: Not a directory`);
+                  } else {
+                    appendToTerminal(`bash: cd: ${target}: No such file or directory`);
+                  }
                 } else if (lowered.startsWith('npm install') || lowered.startsWith('npm i')) {
                   appendToTerminal([
                     '\x1b[34m[NPM]\x1b[0m Resolving dependencies...',

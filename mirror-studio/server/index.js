@@ -159,8 +159,20 @@ app.post('/api/restore', async (req, res) => {
 
     const content = await result.Body.transformToString();
     const latency = Date.now() - startTime;
+    
+    // Extract metadata properties for the UI to display
+    const metaPayload = {
+      AcceptRanges: result.AcceptRanges,
+      LastModified: result.LastModified,
+      ContentLength: result.ContentLength,
+      ETag: result.ETag,
+      VersionId: result.VersionId,
+      ContentType: result.ContentType,
+      ServerSideEncryption: result.ServerSideEncryption,
+      Metadata: result.Metadata
+    };
 
-    res.json({ success: true, content, latency });
+    res.json({ success: true, content, metadata: metaPayload, latency });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
